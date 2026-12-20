@@ -1,0 +1,58 @@
+name: Test and package
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -e ".[test]" ruff build
+          ruff check inferno tests
+          ruff format --check inferno tests
+          python -m pytest -q
+      - name: Compare native projections and run the Triton interpreter
+        run: |
+          python -m pip install triton
+          g++ -O3 -std=c++17 -fopenmp -mavx2 -mfma -shared -fPIC native/unpack.cpp -o libinferno.so
+          INFERNO_KERNELS="$PWD/libinferno.so" TRITON_INTERPRET=1 python -m pytest -q tests/test_runtime.py tests/test_kernels.py
+      - name: Compare both pretrained checkpoints
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          for size in 135 360; do
+            INFERNO_MODEL="HuggingFaceTB/SmolLM2-${size}M" python -m pytest -q tests/test_reference.py
+          done
+      - run: python -m build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inferno-distributions
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: cpu
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: inferno-distributions
+          path: dist
+      - name: Prepare draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes
