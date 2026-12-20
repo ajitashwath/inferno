@@ -1,4 +1,5 @@
 import json
+from contextlib import ExitStack
 from pathlib import Path
 
 import torch
@@ -12,21 +13,34 @@ from .quant import Linear
 DEFAULT = "HuggingFaceTB/SmolLM2-135M"
 
 
+def checkpoint(source):
+    root = Path(source)
+    if root.is_dir():
+        return root
+    return Path(
+        snapshot_download(
+            source,
+            allow_patterns=[
+                "config.json",
+                "tokenizer.json",
+                "model.safetensors",
+                "model.safetensors.index.json",
+                "model-*-of-*.safetensors",
+            ],
+        )
+    )
+
+
 class Model:
     def __init__(self, source=DEFAULT, bits=0, device="cpu", backend="torch"):
-        root = Path(source)
-        if not root.is_dir():
-            root = Path(
-                snapshot_download(
-                    source, allow_patterns=["config.json", "tokenizer.json", "model.safetensors"]
-                )
-            )
+        root = checkpoint(source)
         cfg = json.loads((root / "config.json").read_text())
         if (
             cfg["model_type"] != "llama"
             or cfg.get("rope_scaling")
             or cfg.get("attention_bias")
             or cfg.get("mlp_bias")
+            or cfg.get("rope_interleaved")
             or cfg["hidden_act"] != "silu"
         ):
             raise ValueError("Expected a bias-free Llama checkpoint with standard RoPE")
@@ -34,27 +48,45 @@ class Model:
         self.dtype = torch.float16 if self.device.type == "cuda" else torch.float32
         self.tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
         self.eos = cfg["eos_token_id"]
+        self.stop_tokens = set(self.eos if isinstance(self.eos, list) else [self.eos])
         self.layers = cfg["num_hidden_layers"]
         self.heads = cfg["num_attention_heads"]
-        self.kv_heads = cfg["num_key_value_heads"]
-        self.dim = cfg["hidden_size"] // self.heads
+        self.kv_heads = cfg.get("num_key_value_heads", self.heads)
+        self.dim = cfg.get("head_dim") or cfg["hidden_size"] // self.heads
+        if self.heads % self.kv_heads or self.dim % 2:
+            raise ValueError("Invalid grouped-query or rotary dimensions")
         self.limit = cfg["max_position_embeddings"]
         self.eps = cfg["rms_norm_eps"]
         self.backend = backend
+        if backend not in ("torch", "eager", "triton", "opencl"):
+            raise ValueError("Unknown attention backend")
+        if backend == "opencl" and (not bits or self.device.type != "cpu"):
+            raise ValueError("OpenCL requires a CPU host and 4 or 8 bit weights")
         if backend == "triton" and self.device.type != "cuda":
             raise ValueError("Triton requires CUDA")
         freq = torch.arange(0, self.dim, 2, device=device).float() / self.dim
-        angles = torch.outer(torch.arange(self.limit, device=device), cfg["rope_theta"] ** -freq)
+        angles = torch.outer(
+            torch.arange(self.limit, device=device), cfg.get("rope_theta", 10000) ** -freq
+        )
         self.cos = angles.cos().to(self.dtype)
         self.sin = angles.sin().to(self.dtype)
         self.blocks = []
-        with safe_open(root / "model.safetensors", framework="pt") as file:
+        index = root / "model.safetensors.index.json"
+        shards = json.loads(index.read_text())["weight_map"] if index.exists() else {}
+        with ExitStack() as stack:
+            files = {}
 
             def read(name):
-                return file.get_tensor(name + ".weight").to(device=device, dtype=self.dtype)
+                key = name + ".weight"
+                shard = shards[key] if shards else "model.safetensors"
+                if Path(shard).name != shard or not shard.endswith(".safetensors"):
+                    raise ValueError("Invalid checkpoint shard name")
+                if shard not in files:
+                    files[shard] = stack.enter_context(safe_open(root / shard, framework="pt"))
+                return files[shard].get_tensor(key).to(device=device, dtype=self.dtype)
 
             self.embedding = read("model.embed_tokens")
-            self.output = self.embedding if cfg["tie_word_embeddings"] else read("lm_head")
+            self.output = self.embedding if cfg.get("tie_word_embeddings") else read("lm_head")
             self.norm = read("model.norm")
             for i in range(self.layers):
                 base = f"model.layers.{i}."
@@ -64,7 +96,7 @@ class Model:
                 }
                 for name in ("q", "k", "v", "o", "gate", "up", "down"):
                     group = "self_attn" if len(name) == 1 else "mlp"
-                    block[name] = Linear(read(base + group + "." + name + "_proj"), bits)
+                    block[name] = Linear(read(base + group + "." + name + "_proj"), bits, backend)
                 self.blocks.append(block)
 
     def normalize(self, x, weight):
@@ -74,8 +106,13 @@ class Model:
     def attention(self, q, keys, values, slots, mask):
         k = keys[slots].repeat_interleave(self.heads // self.kv_heads, dim=2)
         v = values[slots].repeat_interleave(self.heads // self.kv_heads, dim=2)
+        if self.backend != "eager":
+            result = F.scaled_dot_product_attention(
+                q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2), attn_mask=mask
+            )
+            return result.transpose(1, 2).flatten(2)
         scores = q.transpose(1, 2) @ k.transpose(1, 2).transpose(-1, -2)
-        scores = scores.float().mul(self.dim**-0.5).masked_fill(mask, -torch.inf)
+        scores = scores.float().mul(self.dim**-0.5).masked_fill(~mask, -torch.inf)
         result = scores.softmax(-1).to(v.dtype) @ v.transpose(1, 2)
         return result.transpose(1, 2).flatten(2)
 
@@ -97,11 +134,11 @@ class Model:
             return table.gather(1, indices // cache.size) * cache.size + indices % cache.size
 
         writes = physical(pos)[valid]
-        if self.backend == "torch":
+        if self.backend != "triton":
             idx = torch.arange(length, device=device).expand(len(batches), -1)
             ends = pos.max(1).values
             slots = physical(idx.minimum(ends[:, None]))
-            mask = idx[:, None, None, :] > pos[:, None, :, None]
+            mask = idx[:, None, None, :] <= pos[:, None, :, None]
         else:
             from .gpu import paged
 
@@ -117,7 +154,7 @@ class Model:
             v = block["v"].apply(y).unflatten(-1, (self.kv_heads, self.dim))
             keys, values = cache.data[layer]
             keys[writes], values[writes] = k[valid], v[valid]
-            if self.backend == "torch":
+            if self.backend != "triton":
                 context = self.attention(q, keys, values, slots, mask)
             else:
                 context = paged(q, keys, values, table, pos, cache.size, length)

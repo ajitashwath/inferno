@@ -105,7 +105,7 @@ class Engine:
                 req.output.append(token)
                 req.times.append(perf_counter())
                 events.append((req, token))
-                if token == self.model.eos or len(req.output) == req.limit:
+                if token in self.model.stop_tokens or len(req.output) == req.limit:
                     self.cancel(req)
                     break
                 if i == len(draft) or draft[i] != token:

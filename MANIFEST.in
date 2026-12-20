@@ -1,0 +1,2 @@
+include native/*.cpp native/*.cu
+include tests/*.py

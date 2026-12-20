@@ -1,9 +1,10 @@
 import json
+import os
 
 import pytest
 import torch
 from fastapi.testclient import TestClient
-from safetensors.torch import save_file
+from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 from inferno.api import create_app
@@ -58,6 +59,39 @@ def test_quant(bits):
     assert layer.weight.nbytes == weights.numel() * bits // 8
     expected = (weights / layer.scale).round() * layer.scale
     torch.testing.assert_close(layer.expand(torch.ones(1, 64)), expected)
+    for batch in range(1, 6):
+        x = torch.randn(64, batch).T
+        torch.testing.assert_close(layer.apply(x), x @ expected.T, atol=2e-5, rtol=1e-5)
+
+
+def test_shards(model, tmp_path):
+    weights = load_file(tmp_path / "model.safetensors")
+    mapping = {}
+    for i in range(2):
+        filename = f"model-{i + 1:05}-of-00002.safetensors"
+        part = {k: weights[k] for k in list(weights)[i::2]}
+        save_file(part, tmp_path / filename)
+        mapping.update(dict.fromkeys(part, filename))
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": mapping}))
+    eager = Model(tmp_path, backend="eager")
+    args = ([[1, 2, 3], [2]], [0, 0], [[2, 0], [1]])
+    torch.testing.assert_close(
+        model.forward(Pages(model, 3, 2), *args), eager.forward(Pages(eager, 3, 2), *args)
+    )
+
+
+@pytest.mark.skipif(not os.getenv("INFERNO_OPENCL"), reason="requires OpenCL GPU")
+@pytest.mark.parametrize("bits", [4, 8])
+def test_opencl(model, tmp_path, bits):
+    host = Model(tmp_path, bits)
+    gpu = Model(tmp_path, bits, backend="opencl")
+    args = ([[1, 2, 3], [2]], [0, 0], [[2, 0], [1]])
+    torch.testing.assert_close(
+        host.forward(Pages(host, 3, 2), *args),
+        gpu.forward(Pages(gpu, 3, 2), *args),
+        atol=1e-4,
+        rtol=1e-4,
+    )
 
 
 def test_sharing_and_eviction(model):
@@ -136,5 +170,5 @@ def test_gpu(model, tmp_path):
         cache = Pages(gpu, 12, 8)
         args = (cache, [[1] * 34, [2, 3]], [0, 0], [[4, 3, 1, 7, 9], [5]])
         actual = gpu.forward(*args)
-        gpu.backend = "torch"
-        torch.testing.assert_close(actual, gpu.forward(*args), rtol=0.02, atol=0.02)
+        reference = Model(tmp_path, bits, "cuda", "torch")
+        torch.testing.assert_close(actual, reference.forward(*args), rtol=0.02, atol=0.02)

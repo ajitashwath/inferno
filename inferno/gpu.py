@@ -31,7 +31,7 @@ def attend(
     acc = tl.zeros([D], tl.float32)
     total = 0.0
     peak = -float("inf")
-    for start in range(0, length, BLOCK):
+    for start in range(0, stop + 1, BLOCK):
         indices = start + tl.arange(0, BLOCK)
         valid = indices <= stop
         page = tl.load(Table + batch * stride + indices // PAGE, mask=valid, other=0)
@@ -73,3 +73,30 @@ def paged(q, keys, values, table, pos, size, length):
         dim**-0.5,
     )
     return output.flatten(2)
+
+
+@triton.jit
+def project(X, Weights, Scale, Out, rows, cols, BITS: tl.constexpr, BLOCK: tl.constexpr):
+    row = tl.program_id(0)
+    batch = tl.program_id(1)
+    acc = tl.zeros([BLOCK], tl.float32)
+    for start in range(0, cols, BLOCK):
+        col = start + tl.arange(0, BLOCK)
+        valid = col < cols
+        x = tl.load(X + batch * cols + col, mask=valid, other=0)
+        index = (row * cols + col) // (8 // BITS)
+        w = tl.load(Weights + index, mask=valid, other=0).to(tl.int32)
+        if BITS == 4:
+            w = (((w >> (4 * (col % 2))) & 15) ^ 8) - 8
+        acc += x.to(tl.float32) * w.to(tl.float32)
+    tl.store(Out + batch * rows + row, tl.sum(acc, 0) * tl.load(Scale + row))
+
+
+def quantized(x, weights, scale, bits):
+    cols = x.size(-1)
+    rows = len(weights)
+    result = x.new_empty((*x.shape[:-1], rows))
+    project[(rows, x.numel() // cols)](
+        x.contiguous(), weights, scale, result, rows, cols, bits, 256
+    )
+    return result

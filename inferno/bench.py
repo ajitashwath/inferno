@@ -48,7 +48,9 @@ def main():
     parser.add_argument("--model", default=DEFAULT)
     parser.add_argument("--prompt", default="The capital of France is")
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
-    parser.add_argument("--backend", choices=["torch", "triton"], default="torch")
+    parser.add_argument(
+        "--backend", choices=["torch", "eager", "triton", "opencl"], default="torch"
+    )
     parser.add_argument("--policy", choices=["fifo", "sjf"], default="fifo")
     parser.add_argument("--bits", type=int, choices=[0, 4, 8], default=0)
     for name, value in {

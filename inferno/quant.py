@@ -12,6 +12,9 @@ def load_library():
     lib = ctypes.CDLL(path)
     lib.unpack.argtypes = [ctypes.c_void_p] * 3 + [ctypes.c_int] * 3
     lib.unpack.restype = None
+    if hasattr(lib, "fused"):
+        lib.fused.argtypes = [ctypes.c_void_p] * 4 + [ctypes.c_int] * 5
+        lib.fused.restype = None
     if hasattr(lib, "unpackCuda"):
         lib.unpackCuda.argtypes = lib.unpack.argtypes + [ctypes.c_void_p]
     return lib
@@ -21,7 +24,8 @@ library = load_library()
 
 
 class Linear:
-    def __init__(self, weight, bits):
+    def __init__(self, weight, bits, backend="torch"):
+        self.backend = backend
         self.bits = bits
         if bits == 0:
             self.weight = weight
@@ -36,6 +40,10 @@ class Linear:
                 raise ValueError("INT4 requires even input width")
             values = (values[:, ::2] & 15) | (values[:, 1::2] << 4)
         self.weight = values.contiguous()
+        if backend == "opencl":
+            from .opencl import Projection
+
+            self.projection = Projection(self.weight, self.scale, bits)
 
     def expand(self, x):
         w = self.weight
@@ -69,4 +77,38 @@ class Linear:
         return (w * self.scale).to(x.dtype)
 
     def apply(self, x):
+        if not self.bits:
+            return F.linear(x, self.weight)
+        w = self.weight
+        cols = x.size(-1)
+        batch = x.numel() // cols
+        if x.device != w.device or cols != w.size(1) * (8 // self.bits):
+            raise ValueError("Input device or width does not match weights")
+        if self.backend == "opencl":
+            return self.projection.apply(x)
+        if self.backend == "triton" and batch <= 8:
+            from .gpu import quantized
+
+            return quantized(x, w, self.scale, self.bits)
+        if (
+            hasattr(library, "fused")
+            and x.device.type == "cpu"
+            and x.dtype == torch.float32
+            and 0 < batch <= 4
+            and cols % 8 == 0
+        ):
+            x = x.contiguous()
+            out = x.new_empty((*x.shape[:-1], len(w)))
+            library.fused(
+                w.data_ptr(),
+                self.scale.data_ptr(),
+                x.data_ptr(),
+                out.data_ptr(),
+                len(w),
+                cols,
+                batch,
+                self.bits,
+                torch.get_num_threads(),
+            )
+            return out
         return F.linear(x, self.expand(x))
