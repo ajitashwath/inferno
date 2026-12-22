@@ -8,7 +8,6 @@ import torch
 from .engine import Engine
 from .model import DEFAULT, Model
 
-
 def metrics(engine, prompt, requests, concurrency, tokens):
     gpu = engine.model.device.type == "cuda"
     if gpu:
@@ -42,17 +41,14 @@ def metrics(engine, prompt, requests, concurrency, tokens):
         "accepted": engine.accepted,
     }
 
-
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model", default=DEFAULT)
-    parser.add_argument("--prompt", default="The capital of France is")
-    parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
-    parser.add_argument(
-        "--backend", choices=["torch", "eager", "triton", "opencl"], default="torch"
-    )
-    parser.add_argument("--policy", choices=["fifo", "sjf"], default="fifo")
-    parser.add_argument("--bits", type=int, choices=[0, 4, 8], default=0)
+    parser.add_argument("--model", default = DEFAULT)
+    parser.add_argument("--prompt", default = "The capital of France is")
+    parser.add_argument("--device", choices = ["cpu", "cuda"], default = "cpu")
+    parser.add_argument("--backend", choices = ["torch", "eager", "triton", "opencl"], default = "torch")
+    parser.add_argument("--policy", choices = ["fifo", "sjf"], default = "fifo")
+    parser.add_argument("--bits", type = int, choices = [0, 4, 8], default = 0)
     for name, value in {
         "requests": 8,
         "concurrency": 4,
@@ -62,13 +58,13 @@ def main():
         "threads": 4,
         "pages": 128,
     }.items():
-        parser.add_argument("--" + name, type=int, default=value)
+        parser.add_argument("--" + name, type = int, default = value)
     args = parser.parse_args()
     if min(args.requests, args.concurrency, args.threads) < 1:
         parser.error("requests, concurrency and threads must be positive")
     torch.set_num_threads(args.threads)
     model = Model(args.model, args.bits, args.device, args.backend)
-    engine = Engine(model, pages=args.pages, batch=args.batch, policy=args.policy, draft=args.draft)
+    engine = Engine(model, pages = args.pages, batch = args.batch, policy = args.policy, draft = args.draft)
     engine.submit("Warm up", 2)
     while engine.pending or engine.active:
         engine.step()
@@ -78,7 +74,6 @@ def main():
             indent=2,
         )
     )
-
 
 if __name__ == "__main__":
     main()

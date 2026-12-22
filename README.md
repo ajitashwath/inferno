@@ -1,6 +1,6 @@
-# inferno
+# LLM Inference Engine from Scratch
 
-Inferno runs [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M), [SmolLM2-360M](https://huggingface.co/HuggingFaceTB/SmolLM2-360M) and compatible Llama checkpoints. It implements the transformer and greedy generation loop with PyTorch tensors. Hugging Face Transformers is used only for reference tests.
+Inferno (our LLM Inference Engine) runs [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M), [SmolLM2-360M](https://huggingface.co/HuggingFaceTB/SmolLM2-360M) and compatible Llama checkpoints. It implements the transformer and greedy generation loop with PyTorch tensors. Hugging Face Transformers is used only for reference tests.
 
 ```mermaid
 flowchart LR
@@ -17,7 +17,6 @@ flowchart LR
 ```
 
 ## Run locally
-
 Use Python 3.11 or later. In PowerShell, run
 
 ```powershell
@@ -144,7 +143,6 @@ INFERNO_KERNELS="$PWD/libinferno.so" python -m inferno.bench --device cuda --bac
 ```
 
 ## Tests
-
 ```powershell
 python -m pytest -q
 $env:INFERNO_MODEL = ".cache/smol"
@@ -154,11 +152,9 @@ python -m pytest -q tests/test_reference.py
 The offline suite builds a tiny deterministic checkpoint. The reference test accepts a local directory or a Hugging Face model ID and compares logits for mixed lengths, shared prefixes and cached multi-token decoding. With Triton installed, run `TRITON_INTERPRET=1 python -m pytest -q tests/test_kernels.py` on Linux for CPU emulation.
 
 ## GitHub workflows
-
 [Test and package](.github/workflows/ci.yml) checks formatting, runs CPU and interpreter tests, then uploads a wheel and source archive. Manual runs also compare both pretrained checkpoints. Pushing a version tag matching `v*` creates a draft GitHub release after the tests pass.
 
 [CUDA validation](.github/workflows/gpu.yml) runs only on manual dispatch. Use a trusted [self-hosted Linux x64 runner](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/use-in-a-workflow) labeled `gpu` with NVIDIA drivers, CUDA-enabled PyTorch, Python 3.11+ and nvcc. The job checks device availability, builds the native library, compares kernels and saves six benchmark JSON files.
 
 ## Official references
-
 [Llama architecture](https://huggingface.co/docs/transformers/model_doc/llama) · [PyTorch peak GPU memory](https://docs.pytorch.org/docs/main/generated/torch.cuda.memory.max_memory_allocated.html) · [Triton fused attention](https://triton-lang.org/main/getting-started/tutorials/06-fused-attention.html) · [CUDA programming guide](https://docs.nvidia.com/cuda/cuda-programming-guide/) · [FastAPI streaming responses](https://fastapi.tiangolo.com/advanced/custom-response/)

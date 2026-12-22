@@ -2,7 +2,6 @@ import torch
 import triton
 import triton.language as tl
 
-
 @triton.jit
 def attend(
     Q,
@@ -34,11 +33,11 @@ def attend(
     for start in range(0, stop + 1, BLOCK):
         indices = start + tl.arange(0, BLOCK)
         valid = indices <= stop
-        page = tl.load(Table + batch * stride + indices // PAGE, mask=valid, other=0)
+        page = tl.load(Table + batch * stride + indices // PAGE, mask = valid, other = 0)
         slot = page * PAGE + indices % PAGE
         offset = (slot * KV + head // (H // KV))[:, None] * D + dims[None, :]
-        keys = tl.load(K + offset, mask=valid[:, None], other=0.0)
-        values = tl.load(V + offset, mask=valid[:, None], other=0.0)
+        keys = tl.load(K + offset, mask = valid[:, None], other = 0.0)
+        values = tl.load(V + offset, mask = valid[:, None], other = 0.0)
         scores = tl.sum(keys * query[None, :], 1) * SCALE
         scores = tl.where(valid, scores, -float("inf"))
         updated = tl.maximum(peak, tl.max(scores, 0))
@@ -74,7 +73,6 @@ def paged(q, keys, values, table, pos, size, length):
     )
     return output.flatten(2)
 
-
 @triton.jit
 def project(X, Weights, Scale, Out, rows, cols, BITS: tl.constexpr, BLOCK: tl.constexpr):
     row = tl.program_id(0)
@@ -83,14 +81,13 @@ def project(X, Weights, Scale, Out, rows, cols, BITS: tl.constexpr, BLOCK: tl.co
     for start in range(0, cols, BLOCK):
         col = start + tl.arange(0, BLOCK)
         valid = col < cols
-        x = tl.load(X + batch * cols + col, mask=valid, other=0)
+        x = tl.load(X + batch * cols + col, mask = valid, other = 0)
         index = (row * cols + col) // (8 // BITS)
-        w = tl.load(Weights + index, mask=valid, other=0).to(tl.int32)
+        w = tl.load(Weights + index, mask = valid, other = 0).to(tl.int32)
         if BITS == 4:
             w = (((w >> (4 * (col % 2))) & 15) ^ 8) - 8
         acc += x.to(tl.float32) * w.to(tl.float32)
     tl.store(Out + batch * rows + row, tl.sum(acc, 0) * tl.load(Scale + row))
-
 
 def quantized(x, weights, scale, bits):
     cols = x.size(-1)
