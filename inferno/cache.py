@@ -3,12 +3,13 @@ from math import ceil
 
 import torch
 
+
 class Pages:
     def __init__(self, model, count, size):
         self.size = size
         self.count = count
         shape = (model.layers, 2, count * size, model.kv_heads, model.dim)
-        self.data = torch.empty(shape, device = model.device, dtype = model.dtype)
+        self.data = torch.empty(shape, device=model.device, dtype=model.dtype)
         self.idle = OrderedDict.fromkeys(range(count))
         self.refs = [0] * count
         self.keys = {}
@@ -34,7 +35,7 @@ class Pages:
 
         self.hits += start
         while len(table) < needed:
-            page, _ = self.idle.popitem(last = False)
+            page, _ = self.idle.popitem(last=False)
             if page in self.keys:
                 del self.index[self.keys.pop(page)]
             self.refs[page] = 1
@@ -55,4 +56,4 @@ class Pages:
             if not self.refs[page]:
                 self.idle[page] = None
                 if page not in self.keys:
-                    self.idle.move_to_end(page, last = False)
+                    self.idle.move_to_end(page, last=False)

@@ -3,14 +3,15 @@ from time import perf_counter
 
 from .cache import Pages
 
-@dataclass(eq = False)
+
+@dataclass(eq=False)
 class Request:
     prompt: list[int]
     limit: int
-    created: float = field(default_factory = perf_counter)
-    output: list[int] = field(default_factory = list)
-    times: list[float] = field(default_factory = list)
-    table: list[int] = field(default_factory = list)
+    created: float = field(default_factory=perf_counter)
+    output: list[int] = field(default_factory=list)
+    times: list[float] = field(default_factory=list)
+    table: list[int] = field(default_factory=list)
     cursor: int = 0
     done: bool = False
 
@@ -27,7 +28,7 @@ def propose(tokens, count):
 
 
 class Engine:
-    def __init__(self, model, pages = 128, page_size = 16, batch = 8, policy = "fifo", draft = 0, chunk = 128):
+    def __init__(self, model, pages=128, page_size=16, batch=8, policy="fifo", draft=0, chunk=128):
         if min(pages, page_size, batch, chunk) < 1 or draft < 0 or policy not in ("fifo", "sjf"):
             raise ValueError("Invalid scheduler configuration")
         self.model = model
@@ -41,7 +42,7 @@ class Engine:
         self.proposed = self.accepted = 0
 
     def submit(self, text, limit):
-        prompt = self.model.tokenizer.encode(text, add_special_tokens = False).ids
+        prompt = self.model.tokenizer.encode(text, add_special_tokens=False).ids
         capacity = len(prompt) + limit
         if not prompt or limit < 1:
             raise ValueError("A prompt and positive generation limit are required")
