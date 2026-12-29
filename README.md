@@ -37,6 +37,8 @@ python -m inferno.bench --model HuggingFaceTB/SmolLM2-360M --requests 4 --tokens
 
 Both sizes passed logit checks against Transformers. The 360M model produced 29.92 tokens/s in one four-request CPU run with 32 generated tokens and a 160 MiB KV pool. Other Llama checkpoints need bias-free projections, SiLU, standard non-interleaved RoPE without scaling and a tokenizer JSON. Chat templates are outside the runtime.
 
+For short answers, add `"single_line": true` to the request. The stream skips leading whitespace and ends after the first nonempty line. The token budget includes skipped tokens. Multiline output remains the default.
+
 From a second terminal, stream tokens with
 
 ```powershell
@@ -143,6 +145,10 @@ INFERNO_KERNELS="$PWD/libinferno.so" python -m inferno.bench --device cuda --bac
 ```
 
 ## Tests
+
+For unquantized CPU inference, set `$env:INFERNO_LOW_MEMORY = "1"` before starting the API or use `Model(source, low_memory=True)`. This keeps BF16 matrices in checkpoint storage and converts each projection to FP32 as needed. The vocabulary projection runs in blocks of 2,048 rows. This saves memory at the cost of repeated conversions. The pretrained mixed-batch test defaults to this mode. Set the variable to `"0"` to test the regular loader.
+
+Run `python -m pytest -qs tests/test_runtime.py::test_mixed_batch` to compare a four-request batch with independent runs. The test warms a shared page, checks its reference count and verifies that every page is released. Set `INFERNO_MODEL` and run `python -m pytest -qs tests/test_reference.py::test_mixed_pages` for the pretrained version.
 ```powershell
 python -m pytest -q
 $env:INFERNO_MODEL = ".cache/smol"

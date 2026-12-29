@@ -6,6 +6,25 @@ import torch
 
 from inferno.cache import Pages
 from inferno.model import Model
+from tests.mixed import check_mixed_pages
+
+
+@pytest.mark.skipif("INFERNO_MODEL" not in os.environ, reason="needs checkpoint")
+def test_mixed_pages():
+    torch.set_num_threads(4)
+    model = Model(
+        os.environ["INFERNO_MODEL"], low_memory=os.getenv("INFERNO_LOW_MEMORY", "1") == "1"
+    )
+    prefix = "Answer the following geography question in one sentence. Give the city and country. Keep the answer brief. "
+    prompts = [
+        "Hello",
+        "What is the capital of India?",
+        prefix + "Where is Paris?",
+        prefix
+        + "Consider the history of the city and its location on the river. " * 3
+        + "Where is London?",
+    ]
+    check_mixed_pages(model, prefix, prompts)
 
 
 @pytest.mark.skipif("INFERNO_MODEL" not in os.environ, reason="needs checkpoint")

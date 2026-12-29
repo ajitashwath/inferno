@@ -18,6 +18,7 @@ from .model import DEFAULT, Model
 class Generation(BaseModel):
     prompt: str = Field(min_length=1)
     max_tokens: int = Field(default=32, ge=1)
+    single_line: bool = False
 
 
 def build():
@@ -27,6 +28,7 @@ def build():
         int(os.getenv("INFERNO_BITS", "0")),
         os.getenv("INFERNO_DEVICE", "cpu"),
         os.getenv("INFERNO_BACKEND", "torch"),
+        low_memory=os.getenv("INFERNO_LOW_MEMORY") == "1",
     )
     return Engine(
         model,
@@ -88,13 +90,26 @@ def create_app(factory=build):
 
         async def stream():
             decoder = DecodeStream(skip_special_tokens=True)
+            started = False
             try:
                 while (token := await queue.get()) is not None:
                     if isinstance(token, Exception):
                         yield 'data: {"error":"generation failed"}\n\n'
                         return
                     text = decoder.step(engine.model.tokenizer, token) or ""
+                    newline = ""
+                    if body.single_line:
+                        if not started:
+                            text = text.lstrip()
+                            if not text:
+                                continue
+                            started = True
+                        text, newline, _ = text.replace("\r", "\n").partition("\n")
+                        if newline and not text:
+                            break
                     yield "data: " + json.dumps({"token": token, "text": text}) + "\n\n"
+                    if newline:
+                        break
                 yield "data: [DONE]\n\n"
             finally:
                 with CancelScope(shield=True):

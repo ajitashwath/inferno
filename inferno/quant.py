@@ -78,7 +78,7 @@ class Linear:
 
     def apply(self, x):
         if not self.bits:
-            return F.linear(x, self.weight)
+            return F.linear(x, self.weight.to(x.dtype))
         w = self.weight
         cols = x.size(-1)
         batch = x.numel() // cols

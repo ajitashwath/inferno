@@ -32,7 +32,7 @@ def checkpoint(source):
 
 
 class Model:
-    def __init__(self, source=DEFAULT, bits=0, device="cpu", backend="torch"):
+    def __init__(self, source=DEFAULT, bits=0, device="cpu", backend="torch", low_memory=False):
         root = checkpoint(source)
         cfg = json.loads((root / "config.json").read_text())
         if (
@@ -45,6 +45,8 @@ class Model:
         ):
             raise ValueError("Expected a bias-free Llama checkpoint with standard RoPE")
         self.device = torch.device(device)
+        if low_memory and (self.device.type != "cpu" or bits):
+            raise ValueError("Low-memory mode requires unquantized CPU inference")
         self.dtype = torch.float16 if self.device.type == "cuda" else torch.float32
         self.tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
         self.eos = cfg["eos_token_id"]
@@ -83,7 +85,10 @@ class Model:
                     raise ValueError("Invalid checkpoint shard name")
                 if shard not in files:
                     files[shard] = stack.enter_context(safe_open(root / shard, framework="pt"))
-                return files[shard].get_tensor(key).to(device=device, dtype=self.dtype)
+                tensor = files[shard].get_tensor(key)
+                if low_memory and tensor.ndim == 2:
+                    return tensor
+                return tensor.to(device=device, dtype=self.dtype)
 
             self.embedding = read("model.embed_tokens")
             self.output = self.embedding if cfg.get("tie_word_embeddings") else read("lm_head")
@@ -146,7 +151,7 @@ class Model:
             a, b = y.chunk(2, dim=-1)
             return torch.cat((a * cos - b * sin, b * cos + a * sin), -1)
 
-        x = self.embedding[tokens]
+        x = self.embedding[tokens].to(self.dtype)
         for layer, block in enumerate(self.blocks):
             y = self.normalize(x, block["pre"])
             q = rotate(block["q"].apply(y).unflatten(-1, (self.heads, self.dim)))
@@ -165,4 +170,9 @@ class Model:
 
         rows = torch.arange(len(batches), device=device)[:, None]
         columns = (lengths[:, None] - verify + torch.arange(verify, device=device)).clamp_min(0)
-        return F.linear(self.normalize(x[rows, columns], self.norm), self.output).float()
+        hidden = self.normalize(x[rows, columns], self.norm)
+        if self.output.dtype != hidden.dtype:
+            return torch.cat(
+                [F.linear(hidden, part.float()) for part in self.output.split(2048)], -1
+            )
+        return F.linear(hidden, self.output).float()

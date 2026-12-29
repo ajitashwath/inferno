@@ -12,6 +12,7 @@ from inferno.cache import Pages
 from inferno.engine import Engine
 from inferno.model import Model
 from inferno.quant import Linear
+from tests.mixed import check_mixed_pages
 
 
 @pytest.fixture
@@ -149,6 +150,41 @@ def test_speculation(model):
     actual, engine = run(3)
     assert expected == actual
     assert 0 < engine.accepted < engine.proposed
+
+
+def test_low_memory(model, tmp_path):
+    path = tmp_path / "model.safetensors"
+    weights = {key: value.bfloat16() for key, value in load_file(path).items()}
+    save_file(weights, tmp_path / "compact.safetensors")
+    index = {"weight_map": dict.fromkeys(weights, "compact.safetensors")}
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps(index))
+    regular = Model(tmp_path)
+    compact = Model(tmp_path, low_memory=True)
+    assert compact.embedding.dtype == torch.bfloat16
+    assert compact.blocks[0]["q"].weight.dtype == torch.bfloat16
+    args = ([[1, 2, 3], [2]], [0, 0], [[2, 0], [1]])
+    torch.testing.assert_close(
+        regular.forward(Pages(regular, 3, 2), *args),
+        compact.forward(Pages(compact, 3, 2), *args),
+    )
+
+
+def test_mixed_batch(model):
+    prefix = "1 2 " * 9
+    prompts = ["1", "2 3 4 5 6", prefix + "3", prefix + "4 " * 35]
+    check_mixed_pages(model, prefix, prompts)
+
+
+def test_single_line(model, monkeypatch):
+    pieces = iter(["\n", "\n", " New", " Delhi.", "\nWhat"])
+    monkeypatch.setattr("inferno.api.DecodeStream.step", lambda *args: next(pieces))
+    engine = Engine(model)
+    with TestClient(create_app(lambda: engine)) as client:
+        response = client.post("/generate", json={"prompt": "1", "single_line": True})
+        lines = [s for s in response.text.splitlines() if s]
+        assert lines[-1] == "data: [DONE]"
+        assert "".join(json.loads(s[6:])["text"] for s in lines[:-1]) == "New Delhi."
+        assert not engine.active and not any(engine.cache.refs)
 
 
 def test_api(model):
